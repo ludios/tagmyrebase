@@ -208,30 +208,56 @@ def merge_base_with_upstream(*options: str) -> str | None:
 	return commit
 
 
+def is_ancestor(ancestor: str, descendant: str) -> bool:
+	"""
+	Return whether the commit `ancestor` is the commit `descendant` or one of
+	the ancestors of `descendant`.
+	"""
+	result = git("merge-base", "--is-ancestor", ancestor, descendant, check=False)
+	if result.returncode not in (0, 1):
+		result.check_returncode()
+	return result.returncode == 0
+
+
 def get_upstream_commit() -> str:
 	"""
 	Return the full hash of the upstream commit that HEAD is based on: the
-	commit of the current branch's upstream branch (@{upstream}) that the
-	branch was most recently rebased onto, for example by `git pull --rebase`.
+	newest commit in the history of HEAD that the current branch's upstream
+	branch (@{upstream}) has pointed to or still contains.  After
+	`git pull --rebase`, that is the commit that the branch was rebased onto.
 
-	That commit isn't necessarily where @{upstream} points now: a fetch after
-	the rebase can move @{upstream} to newer commits, or (if upstream was
-	force-pushed) to commits that replace the one that HEAD is based on.  So
-	first try `git merge-base --fork-point`, which also looks at the earlier
-	values of @{upstream} in its reflog.  If that finds nothing (for example,
-	because the reflog entry expired, or because the branch was based on a
-	commit that was never the tip of @{upstream}), fall back to a best common
-	ancestor of HEAD and @{upstream} (if there are several, git picks one).
+	There are two candidates, and each one can be wrong on its own:
+
+	- The fork point (`git merge-base --fork-point`) is the best common
+	  ancestor of HEAD and the values of @{upstream} in its reflog.  It is the
+	  right commit if upstream was force-pushed after the rebase, and a fetch
+	  moved @{upstream} to commits that replace the one that HEAD is based on.
+	  But if the reflog has entries, git doesn't look at the commit that
+	  @{upstream} points to now, so the fork point is too old if something
+	  moved @{upstream} without writing to the reflog.  git finds no fork point
+	  if, for example, the reflog entry expired, or the branch was based on a
+	  commit that was never the tip of @{upstream}.
+	- The merge base is a best common ancestor of HEAD and the commit that
+	  @{upstream} points to now (if there are several, git picks one).  It is
+	  too old in the force-push case above.
+
+	Both candidates are in the history of HEAD, so return the newer one: the
+	merge base if the fork point is one of its ancestors (or the same commit),
+	and otherwise the fork point.
 
 	Raise UnknownUpstream if git can't resolve @{upstream}.  Raise
-	NoCommonAncestor if HEAD and @{upstream} have no common ancestor in this
-	repository (in a shallow clone, the common ancestor might just not have
-	been fetched).
+	NoCommonAncestor if git finds neither candidate (in a shallow clone, the
+	common ancestor might just not have been fetched).
 	"""
-	commit = merge_base_with_upstream("--fork-point") or merge_base_with_upstream()
-	if commit is None:
-		raise NoCommonAncestor("HEAD and @{upstream} have no common ancestor")
-	return commit
+	fork_point = merge_base_with_upstream("--fork-point")
+	merge_base = merge_base_with_upstream()
+	if merge_base is None:
+		if fork_point is None:
+			raise NoCommonAncestor("HEAD and @{upstream} have no common ancestor")
+		return fork_point
+	if fork_point is None or is_ancestor(fork_point, merge_base):
+		return merge_base
+	return fork_point
 
 
 def pprint_table(out: TextIO, table: Sequence[Sequence[str]]) -> None:
