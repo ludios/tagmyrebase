@@ -162,7 +162,9 @@ When there are multiple good ways to implement something, especially involving s
 
 # Before committing
 
-There are no automated tests, so at least run `./tagmyrebase --help`, which shows that the script still parses and builds its argument parser.
+Run `./tagmyrebase --help`, which shows that the script still parses and builds its argument parser, and the tests, which check the commit that `--tag-upstream` chooses in scratch repositories:
+
+	uv run --with pytest pytest -q test/
 
 To try a change for real, run it in a scratch clone, not in this repository: with `-u`, `-t` or `-b`, it creates tags or a branch in whichever repository it runs in. The `tagmyrebase` on PATH is the system-installed copy, so run this checkout's script by its path. From this repository's top directory:
 
