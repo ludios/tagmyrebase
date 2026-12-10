@@ -57,20 +57,22 @@ def get_re_for_format_string(format_string: str) -> re.Pattern[str]:
 		r"\Z")
 
 
-def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+def git(*args: str, check: bool = True, quiet: bool = False) -> subprocess.CompletedProcess[str]:
 	"""
 	Run git with the arguments args, and return the finished process, whose
 	stdout is everything that git wrote to its stdout, decoded as UTF-8.  If
 	check is true, raise subprocess.CalledProcessError if git exits with a
-	nonzero status.
+	nonzero status.  If quiet is true, discard what git writes to stderr.
 	"""
-	return subprocess.run(["git", *args], stdin=subprocess.DEVNULL,
-		stdout=subprocess.PIPE, encoding="utf-8", check=check)
+	return subprocess.run(["git", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+		stderr=subprocess.DEVNULL if quiet else None, encoding="utf-8", check=check)
 
 
 @functools.cache
 def get_commit_with_message(commit: str) -> str:
-	return git("log", "--format=oneline", "--encoding=UTF-8", "--max-count=1", commit).stdout.rstrip("\r\n")
+	# --no-show-signature overrides log.showSignature, which would add lines.
+	return git("log", "--no-show-signature", "--format=oneline", "--encoding=UTF-8", "--max-count=1",
+		commit).stdout.rstrip("\r\n")
 
 
 def get_current_branch() -> str | None:
@@ -211,16 +213,23 @@ def get_upstream_tips() -> list[str]:
 	"""
 	# git resolves @{upstream} in repo_interpret_branch_name:
 	# https://github.com/git/git/blob/0ffa3e35c7c82ab8d0de226149fb03b3f7674d05/object-name.c#L1471
-	result = git("reflog", "show", "--format=%H", "@{upstream}", "--", check=False)
+	# --no-show-signature overrides log.showSignature, which would add lines.
+	result = git("reflog", "show", "--no-show-signature", "--format=%H", "@{upstream}", "--", check=False)
 	if result.returncode == 128:
 		raise UnknownUpstream("git could not resolve @{upstream}")
 	result.check_returncode()
 	tips = ["@{upstream}", *get_full_hashes(result.stdout)]
 	# `git reflog show` doesn't print the old values of entries.  For a date
 	# before every entry, git gives the old value of the oldest entry (or its
-	# new value, if that entry created the ref).  With --quiet, git exits with
-	# status 1 or 128, and prints nothing, if the reflog is empty or missing.
-	result = git("rev-parse", "--verify", "--quiet", "@{upstream}@{1970-01-02 00:00:00 +0000}^{commit}", check=False)
+	# new value, if that entry created the ref), and warns that the reflog
+	# doesn't go back that far.  ^0 makes git check that the commit exists
+	# (if the text ended with ^{commit}, git would read it all as a date when
+	# the commit is missing).  git exits with status 1 or 128 if the reflog is
+	# empty or missing, or if it doesn't have the commit.
+	result = git("rev-parse", "--verify", "--quiet", "@{upstream}@{1970-01-02 00:00:00 +0000}^0",
+		check=False, quiet=True)
+	if result.returncode not in (0, 1, 128):
+		result.check_returncode()
 	if result.returncode == 0:
 		tips += get_full_hashes(result.stdout)
 	return list(dict.fromkeys(tips))

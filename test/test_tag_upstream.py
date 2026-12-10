@@ -9,6 +9,7 @@ Run from the repository's top directory with:
 """
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -276,6 +277,36 @@ def test_merged_newer_upstream_commit(repos: Repos) -> None:
 	repos.fetch()
 	repos.set_head(repos.local_commit("patch 2", repos.local_commit("merge c", patch, c)))
 	assert repos.tag_upstream() == (b, "")
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen to sign a commit")
+def test_signed_upstream_commit_with_log_show_signature(repos: Repos, tmp_path: Path) -> None:
+	"""
+	With log.showSignature, git log and git reflog show print a line about the
+	signature of each signed commit, unless told not to.
+	"""
+	key = tmp_path / "key"
+	subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+	tree = git(repos.up, "mktree")
+	a = git(repos.up, "-c", "gpg.format=ssh", "-c", f"user.signingKey={key}.pub",
+		"commit-tree", "-S", "-p", repos.base, "-m", "a", tree)
+	repos.set_up_branch("main", a)
+	repos.fetch()
+	repos.set_head(repos.local_commit("patch", a))
+	git(repos.clone, "config", "log.showSignature", "true")
+	result = run_script(repos.clone, "-u", "U")
+	assert (result.returncode, result.stderr) == (0, "")
+	assert result.stdout.rstrip().endswith(f"{a} a")
+	assert git(repos.clone, "rev-parse", "U^{commit}") == a
+
+
+def test_missing_old_value_of_the_oldest_reflog_entry(repos: Repos) -> None:
+	gone = repos.local_commit("gone", repos.base)
+	repos.move_upstream_silently(gone)
+	repos.fetch()
+	(repos.clone / ".git/objects" / gone[:2] / gone[2:]).unlink()
+	repos.set_head(repos.local_commit("patch", repos.base))
+	assert repos.tag_upstream() == (repos.base, "")
 
 
 def test_fork_point_without_merge_base(repos: Repos) -> None:
