@@ -188,8 +188,8 @@ class UpstreamNotOnChain(Exception):
 
 def get_full_hashes(output: str) -> list[str]:
 	"""
-	Return the full hashes in `output`, which is what a git command printed to
-	stdout when it prints only full hashes, one per line.
+	Return the full hashes in `output`, in order: what a git command printed
+	to stdout when it prints only full hashes, separated by spaces or lines.
 	"""
 	hashes = output.split()
 	for h in hashes:
@@ -277,7 +277,9 @@ def get_upstream_commit(head: str) -> str:
 	# upstream's known history.  The current commit is in that history exactly
 	# if it is one of them.  Going from a commit that isn't in that history to
 	# its only parent keeps them; going to the first parent of a merge can lose
-	# the ones that only the other parents have.
+	# the ones that only the other parents have.  The merge's part of that
+	# history is exactly the history of the old ones, so the first parent's
+	# can be computed from them.
 	bases = merge_bases(head, *get_upstream_tips())
 	# `git rev-list` with excluded commits would stop early if their committer
 	# dates are older than the dates of the commits on the chain, so read the

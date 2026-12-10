@@ -41,14 +41,15 @@ def git(cwd: Path, *args: str, env: dict[str, str] = ENV) -> str:
 		stdout=subprocess.PIPE, encoding="utf-8", check=True).stdout.strip()
 
 
-def run_script(cwd: Path, *args: str, env: dict[str, str] = ENV) -> subprocess.CompletedProcess[str]:
+def run_script(cwd: Path, *args: str, env: dict[str, str] = ENV, stderr: int = subprocess.PIPE) -> subprocess.CompletedProcess[str]:
 	"""
 	Run tagmyrebase with the arguments args in the directory cwd, with the
-	Python that runs the tests, and return the finished process, with its
-	stdout and stderr.
+	Python that runs the tests and the environment env, and return the
+	finished process, with its stdout and stderr.  With stderr=subprocess.STDOUT,
+	the process's stdout has both, in the order in which tagmyrebase wrote them.
 	"""
 	return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=cwd, env=env,
-		stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8")
+		stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr, encoding="utf-8")
 
 
 class Repos:
@@ -66,6 +67,11 @@ class Repos:
 		self.base = self.make_commit(self.up, "base")
 		self.set_up_branch("main", self.base)
 		git(tmp_path, "clone", "-q", "--shared", "up", "clone")
+		# With the reftable backend, the clone writes a reflog entry for
+		# origin/main; with the files backend, it doesn't.  Start without one.
+		ref = "refs/remotes/origin/main"
+		if subprocess.run(["git", "reflog", "exists", ref], cwd=self.clone, env=ENV).returncode == 0:
+			git(self.clone, "reflog", "expire", "--expire=all", ref)
 
 	def make_commit(self, repo: Path, message: str, *parents: str, committer_date: str | None = None) -> str:
 		"""
@@ -98,7 +104,7 @@ class Repos:
 		git(self.clone, "update-ref", "refs/heads/main", commit)
 
 	def fetch(self) -> None:
-		"""Fetch in the clone, which writes to the reflog of each ref that moves."""
+		"""Fetch in the clone, which writes to the reflog of each remote-tracking ref that moves."""
 		git(self.clone, "fetch", "-q")
 
 	def move_upstream_silently(self, commit: str) -> None:
@@ -106,6 +112,9 @@ class Repos:
 		Point the clone's origin/main at commit, and then delete the reflog entry
 		for that move, as if syncthing had brought the ref from another machine.
 		"""
+		# git writes no reflog entry for a move to the same commit, so the delete
+		# would remove an earlier entry.
+		assert git(self.clone, "rev-parse", "refs/remotes/origin/main") != commit
 		git(self.clone, "update-ref", "refs/remotes/origin/main", commit)
 		git(self.clone, "reflog", "delete", "refs/remotes/origin/main@{0}")
 
@@ -309,7 +318,11 @@ def test_missing_old_value_of_the_oldest_reflog_entry(repos: Repos) -> None:
 	assert repos.tag_upstream() == (repos.base, "")
 
 
-def test_fork_point_without_merge_base(repos: Repos) -> None:
+def test_upstream_replaced_by_unrelated_root(repos: Repos) -> None:
+	"""
+	The branch was rebased onto a; upstream was then force-pushed to a new root
+	commit, so only the reflog has a.
+	"""
 	a = repos.up_commit("a", repos.base)
 	repos.set_up_branch("main", a)
 	repos.fetch()
@@ -349,10 +362,13 @@ def test_git_failure_after_a_tag(repos: Repos) -> None:
 	first option created, and then the failed command, with each argument
 	visible.
 	"""
-	result = run_script(repos.clone, "-u", "U", "-t", "bad name")
+	result = run_script(repos.clone, "-u", "U", "-t", "bad name", stderr=subprocess.STDOUT)
 	assert result.returncode == 2
-	assert result.stdout.startswith("Created: U ")
-	assert "'bad name'" in result.stderr
+	[git_error, created, stopped] = result.stdout.splitlines()
+	assert git_error.startswith("fatal: ")
+	assert created.startswith("Created: U ")
+	assert stopped.startswith("Stopped because a git command failed: ")
+	assert "'bad name'" in stopped
 	assert git(repos.clone, "rev-parse", "U^{commit}") == repos.base
 
 
