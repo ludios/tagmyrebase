@@ -422,16 +422,22 @@ def main() -> None:
 		sys.exit(1)
 
 	rows: list[tuple[str, str, str]] = []
+	failure: subprocess.CalledProcessError | None = None
 	try:
 		for output_message_row in mark_commits(args):
 			rows.append(output_message_row)
 	except subprocess.CalledProcessError as e:
-		# git has already printed the reason to stderr, for example that the
-		# current directory isn't in a git repository.
-		print(f"Stopped because `{' '.join(e.cmd)}` exited with status {e.returncode}.", file=sys.stderr)
-		sys.exit(2)
+		failure = e
 	finally:
 		pprint_table(sys.stdout, rows)
+	if failure is not None:
+		# git has usually printed the reason to stderr already, for example that
+		# the current directory isn't in a git repository.  str(failure) shows
+		# the arguments as a Python list, so that each argument's boundaries are
+		# visible, and says if a signal killed git.
+		sys.stdout.flush()
+		print(f"Stopped because a git command failed: {failure}", file=sys.stderr)
+		sys.exit(2)
 
 
 if __name__ == "__main__":

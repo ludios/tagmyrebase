@@ -309,7 +309,20 @@ def test_outside_a_repository(tmp_path: Path) -> None:
 	result = run_script(tmp_path, "-u", "U", env=env)
 	assert result.returncode == 2
 	assert "Traceback" not in result.stderr
-	assert "Stopped because `git show-ref" in result.stderr
+	assert "Stopped because a git command failed" in result.stderr
+
+
+def test_git_failure_after_a_tag(repos: Repos) -> None:
+	"""
+	When git refuses the second name, the output still shows the tag that the
+	first option created, and then the failed command, with each argument
+	visible.
+	"""
+	result = run_script(repos.clone, "-u", "U", "-t", "bad name")
+	assert result.returncode == 2
+	assert result.stdout.startswith("Created: U ")
+	assert "'bad name'" in result.stderr
+	assert git(repos.clone, "rev-parse", "U^{commit}") == repos.base
 
 
 def test_unrelated_histories(repos: Repos) -> None:
