@@ -184,88 +184,97 @@ class NoCommonAncestor(Exception):
 	pass
 
 
-def merge_base_with_upstream(*options: str) -> str | None:
+def get_full_hashes(output: str) -> list[str]:
 	"""
-	Run `git merge-base OPTIONS @{upstream} HEAD`, where OPTIONS are extra
-	options for `git merge-base`, such as "--fork-point".
+	Return the full hashes in `output`, which is what a git command printed to
+	stdout when it prints only full hashes, one per line.
+	"""
+	hashes = output.split()
+	for h in hashes:
+		assert re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", h), f"not a full hash: {h!r}"
+	return hashes
 
-	Return the full hash of the commit that git prints, or None if git finds
-	no such commit (exit status 1).  Raise UnknownUpstream if git can't
-	resolve @{upstream} (exit status 128): HEAD is detached, or the current
-	branch has no upstream configured, or the configured upstream ref doesn't
-	exist.  In that case, git has already printed the reason to stderr.
+
+def resolve_upstream() -> str:
+	"""
+	Return the full hash of the commit that @{upstream} points to.  Raise
+	UnknownUpstream if git can't resolve @{upstream} (exit status 128): HEAD
+	is detached, or the current branch has no upstream configured, or the
+	configured upstream ref doesn't exist.  In that case, git has already
+	printed the reason to stderr.
 	"""
 	# git resolves @{upstream} in repo_interpret_branch_name:
 	# https://github.com/git/git/blob/0ffa3e35c7c82ab8d0de226149fb03b3f7674d05/object-name.c#L1471
-	result = git("merge-base", *options, "@{upstream}", "HEAD", check=False)
-	if result.returncode == 1:
-		return None
+	result = git("rev-parse", "--verify", "@{upstream}", check=False)
 	if result.returncode == 128:
 		raise UnknownUpstream("git could not resolve @{upstream}")
 	result.check_returncode()
-	commit = result.stdout.rstrip("\n")
-	assert re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit), f"not a full commit hash: {commit!r}"
-	return commit
+	[upstream] = get_full_hashes(result.stdout)
+	return upstream
 
 
-def is_ancestor(ancestor: str, descendant: str) -> bool:
+def merge_base(*args: str) -> list[str]:
 	"""
-	Return whether the commit `ancestor` is the commit `descendant` or one of
-	the ancestors of `descendant`.
+	Run `git merge-base ARGS`, and return the full hashes of the commits that
+	git prints, in git's order, or an empty list if git finds no commit (exit
+	status 1).
 	"""
-	result = git("merge-base", "--is-ancestor", ancestor, descendant, check=False)
-	if result.returncode not in (0, 1):
-		result.check_returncode()
-	return result.returncode == 0
+	result = git("merge-base", *args, check=False)
+	if result.returncode == 1:
+		return []
+	result.check_returncode()
+	return get_full_hashes(result.stdout)
 
 
-def get_upstream_commit() -> str:
+def get_upstream_commit(head: str) -> str:
 	"""
-	Return the full hash of the upstream commit that HEAD is probably based
-	on.  After `git pull --rebase`, that is the commit of the current branch's
-	upstream branch (@{upstream}) that the branch was rebased onto.  git
-	doesn't record that commit, so this function picks one of two candidates:
+	Return the full hash of the upstream commit that the commit `head` is
+	probably based on.  After `git pull --rebase`, that is the commit of the
+	current branch's upstream branch (@{upstream}) that the branch was rebased
+	onto.  git doesn't record that commit, so this function returns the newest
+	of these candidates:
 
-	- The merge base: a best common ancestor of HEAD and the commit that
-	  @{upstream} points to now (if there are several, git picks one).  It is
-	  older than the commit that the branch was rebased onto if upstream was
-	  force-pushed after the rebase, and a fetch then moved @{upstream} to the
-	  commits that replace that commit.
+	- The merge bases: the best common ancestors of `head` and the commit that
+	  @{upstream} points to now.  They are older than the commit that the
+	  branch was rebased onto if upstream was force-pushed after the rebase,
+	  and a fetch then moved @{upstream} to the commits that replace that
+	  commit.
 	- The fork point (`git merge-base --fork-point`): the best common ancestor
-	  of HEAD and the commits that @{upstream} has pointed to according to its
-	  reflog, but only if that ancestor is itself one of those commits.  It is
-	  the right commit in the force-push case above, if the reflog still has
-	  the entry for the commit that the branch was rebased onto.
+	  of `head` and the commits that @{upstream} has pointed to according to
+	  its reflog, but only if that ancestor is itself one of those commits.
+	  It is the right commit in the force-push case above, if the reflog still
+	  has the entry for the commit that the branch was rebased onto.  It is
+	  older than that commit if something moved @{upstream} to that commit
+	  without writing to the reflog; a merge base is then the right commit,
+	  unless upstream was also force-pushed after the rebase.
 
-	If git doesn't find a fork point, return the merge base.  Otherwise, if
-	the merge base is the fork point or one of its ancestors, return the fork
-	point.  That is always so if the reflog has the commit that @{upstream}
-	points to now.
-
-	Otherwise, the reflog doesn't have that commit (if the reflog has any
-	entries, git doesn't add it), which means that something moved @{upstream}
-	without writing to the reflog.  The fork point can then be older than the
-	commit that the branch was rebased onto, so print a warning and return the
-	merge base.
+	A candidate is newest if it isn't an ancestor of another candidate.  If
+	several candidates are newest (which can happen only if the history has
+	merges), return the commit that @{upstream} points to now if it is one of
+	them, or else the fork point if it is one of them, because @{upstream} has
+	pointed to it.  Otherwise, print a warning and return the newest candidate
+	that git prints first.
 
 	Raise UnknownUpstream if git can't resolve @{upstream}.  Raise
-	NoCommonAncestor if git doesn't find either candidate (in a shallow clone,
-	the common ancestor might just not have been fetched).
+	NoCommonAncestor if there are no candidates (in a shallow clone, the
+	common ancestor might just not have been fetched).
 	"""
-	fork_point = merge_base_with_upstream("--fork-point")
-	merge_base = merge_base_with_upstream()
-	if merge_base is None:
-		if fork_point is None:
-			raise NoCommonAncestor("HEAD and @{upstream} have no common ancestor")
-		return fork_point
-	if fork_point is None:
-		return merge_base
-	if is_ancestor(merge_base, fork_point):
-		return fork_point
-	print("Warning: the reflog of @{upstream} doesn't have the commit that @{upstream} points to now, "
-		"so something moved @{upstream} without writing to its reflog.  "
-		f"Using the merge base {merge_base} instead of the fork point {fork_point}.", file=sys.stderr)
-	return merge_base
+	upstream    = resolve_upstream()
+	fork_points = merge_base("--fork-point", "@{upstream}", head)
+	# This prints the best common ancestors of head and a hypothetical merge of
+	# upstream and the fork point.  The fork point is an ancestor of head, so
+	# those are exactly the newest candidates.
+	newest = merge_base("--all", head, upstream, *fork_points)
+	if not newest:
+		raise NoCommonAncestor("HEAD and @{upstream} have no common ancestor")
+	if len(newest) == 1:
+		return newest[0]
+	for preferred in (upstream, *fork_points):
+		if preferred in newest:
+			return preferred
+	print(f"Warning: can't tell which of {', '.join(newest)} is the upstream commit, because none "
+		f"of them is an ancestor of another.  Using {newest[0]}.", file=sys.stderr)
+	return newest[0]
 
 
 def pprint_table(out: TextIO, table: Sequence[Sequence[str]]) -> None:
@@ -316,7 +325,7 @@ def mark_commits(args: argparse.Namespace) -> Iterator[tuple[str, str, str]]:
 
 	if args.tag_upstream:
 		try:
-			upstream_commit = get_upstream_commit()
+			upstream_commit = get_upstream_commit(refs.head)
 		except UnknownUpstream:
 			current_branch = get_current_branch()
 			if current_branch is None:
