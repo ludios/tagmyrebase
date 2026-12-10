@@ -33,16 +33,12 @@ so they ignore git's tag.gpgSign setting.
 import argparse
 import datetime
 import functools
-import logging
 import re
 import subprocess
 import sys
 from collections.abc import Container, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TextIO
-
-
-logger = logging.getLogger(__name__)
 
 
 def get_re_for_format_string(format_string: str) -> re.Pattern[str]:
@@ -249,7 +245,7 @@ def get_upstream_commit() -> str:
 	Otherwise, the reflog doesn't have that commit (if the reflog has any
 	entries, git doesn't add it), which means that something moved @{upstream}
 	without writing to the reflog.  The fork point can then be older than the
-	commit that the branch was rebased onto, so log a warning and return the
+	commit that the branch was rebased onto, so print a warning and return the
 	merge base.
 
 	Raise UnknownUpstream if git can't resolve @{upstream}.  Raise
@@ -266,10 +262,9 @@ def get_upstream_commit() -> str:
 		return merge_base
 	if is_ancestor(merge_base, fork_point):
 		return fork_point
-	logger.warning(
-		"The reflog of @{upstream} doesn't have the commit that @{upstream} points to now, "
+	print("Warning: the reflog of @{upstream} doesn't have the commit that @{upstream} points to now, "
 		"so something moved @{upstream} without writing to its reflog.  "
-		"Using the merge base %s instead of the fork point %s.", merge_base, fork_point)
+		f"Using the merge base {merge_base} instead of the fork point {fork_point}.", file=sys.stderr)
 	return merge_base
 
 
@@ -397,7 +392,6 @@ def main() -> None:
 		help="force-create a branch with this name pointing to HEAD")
 
 	args = parser.parse_args()
-	logging.basicConfig(format="%(levelname)s: %(message)s")
 
 	if not (args.tag_head or args.branch_head or args.tag_upstream):
 		print("Must specify one or more of --tag-head, "
