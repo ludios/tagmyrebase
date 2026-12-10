@@ -1,7 +1,7 @@
 """
-Tests for --tag-upstream.  Each test builds an upstream repository and a clone
-of it with a scripted history, runs tagmyrebase in the clone, and checks which
-commit the upstream tag points to.
+Tests for --tag-upstream.  Most tests build an upstream repository and a clone
+of it with a scripted history, run tagmyrebase in the clone, and check which
+commit the upstream tag points to; the others check how tagmyrebase fails.
 
 Run from the repository's top directory with:
 
@@ -31,12 +31,12 @@ ENV = {
 }
 
 
-def git(cwd: Path, *args: str) -> str:
+def git(cwd: Path, *args: str, env: dict[str, str] = ENV) -> str:
 	"""
-	Run git with the arguments args in the directory cwd, and return its
-	stdout without surrounding whitespace.
+	Run git with the arguments args in the directory cwd, with the environment
+	env, and return its stdout without surrounding whitespace.
 	"""
-	return subprocess.run(["git", *args], cwd=cwd, env=ENV, stdin=subprocess.DEVNULL,
+	return subprocess.run(["git", *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
 		stdout=subprocess.PIPE, encoding="utf-8", check=True).stdout.strip()
 
 
@@ -55,8 +55,8 @@ class Repos:
 	An upstream repository whose branch main starts at the commit `base`, and a
 	clone of it, whose branch main tracks upstream's main.  The clone can use
 	every object in the upstream repository, so a test can point the clone's
-	refs at upstream commits that it hasn't fetched.  Every commit has an empty
-	tree, so commits are made with `git commit-tree` and never conflict.
+	refs at upstream commits that it hasn't fetched.  The helpers make each
+	commit with `git commit-tree` and an empty tree, so commits never conflict.
 	"""
 	def __init__(self, tmp_path: Path) -> None:
 		self.up    = tmp_path / "up"
@@ -66,18 +66,23 @@ class Repos:
 		self.set_up_branch("main", self.base)
 		git(tmp_path, "clone", "-q", "--shared", "up", "clone")
 
-	def make_commit(self, repo: Path, message: str, *parents: str) -> str:
+	def make_commit(self, repo: Path, message: str, *parents: str, committer_date: str | None = None) -> str:
 		"""
-		Create a commit in repo with the given message and parents, and return
-		its hash.
+		Create a commit in repo with the given message and parents (none makes
+		a root commit), and return its hash.  committer_date, if given, is the
+		commit's committer date, in any format that git accepts.
 		"""
 		tree = git(repo, "mktree")
 		parent_args = [arg for parent in parents for arg in ("-p", parent)]
-		return git(repo, "commit-tree", *parent_args, "-m", message, tree)
+		env = ENV if committer_date is None else {**ENV, "GIT_COMMITTER_DATE": committer_date}
+		return git(repo, "commit-tree", *parent_args, "-m", message, tree, env=env)
 
-	def up_commit(self, message: str, *parents: str) -> str:
-		"""Create a commit in the upstream repository, and return its hash."""
-		return self.make_commit(self.up, message, *parents)
+	def up_commit(self, message: str, *parents: str, committer_date: str | None = None) -> str:
+		"""
+		Create a commit in the upstream repository, and return its hash; the
+		arguments are as for make_commit.
+		"""
+		return self.make_commit(self.up, message, *parents, committer_date=committer_date)
 
 	def local_commit(self, message: str, *parents: str) -> str:
 		"""Create a commit in the clone, and return its hash."""
@@ -123,6 +128,7 @@ def test_after_pull_rebase(repos: Repos) -> None:
 	a = repos.up_commit("a", repos.base)
 	repos.set_up_branch("main", a)
 	git(repos.clone, "pull", "-q", "--rebase")
+	assert git(repos.clone, "rev-parse", "HEAD^") == a
 	assert repos.tag_upstream() == (a, "")
 
 
@@ -147,7 +153,7 @@ def test_silent_move_then_rebase(repos: Repos) -> None:
 	assert repos.tag_upstream() == (b, "")
 
 
-def test_silent_moves_after_rebase(repos: Repos) -> None:
+def test_silent_moves_before_and_after_rebase(repos: Repos) -> None:
 	a = repos.up_commit("a", repos.base)
 	repos.set_up_branch("main", a)
 	repos.fetch()
@@ -158,12 +164,12 @@ def test_silent_moves_after_rebase(repos: Repos) -> None:
 	assert repos.tag_upstream() == (b, "")
 
 
-def test_merged_side_branch_and_stale_reflog(repos: Repos) -> None:
+@pytest.mark.parametrize("silently", [False, True])
+def test_merged_side_branch(repos: Repos, silently: bool) -> None:
 	"""
-	The branch was rebased onto t and then merged side commit s; upstream was
-	then force-pushed to a merge of base and s, without a reflog entry.  The
-	fork point t and the merge base s are both newest, and t wins because
-	upstream pointed to it.
+	The branch was rebased onto t, and then merged s from a side branch.
+	Upstream was then force-pushed to a merge of base and s, so the merge base
+	of HEAD and upstream is s, which isn't below the rebased commits.
 	"""
 	t = repos.up_commit("t", repos.base)
 	s = repos.up_commit("s", repos.base)
@@ -173,11 +179,14 @@ def test_merged_side_branch_and_stale_reflog(repos: Repos) -> None:
 	repos.set_head(repos.local_commit("patch", repos.local_commit("merge side", t, s)))
 	x = repos.up_commit("x", repos.base, s)
 	repos.set_up_branch("main", x)
-	repos.move_upstream_silently(x)
+	if silently:
+		repos.move_upstream_silently(x)
+	else:
+		repos.fetch()
 	assert repos.tag_upstream() == (t, "")
 
 
-def test_fork_point_is_one_of_several_merge_bases(repos: Repos) -> None:
+def test_upstream_merged_the_same_side_commit(repos: Repos) -> None:
 	a = repos.up_commit("a", repos.base)
 	b = repos.up_commit("b", repos.base)
 	repos.set_up_branch("main", a)
@@ -191,11 +200,10 @@ def test_fork_point_is_one_of_several_merge_bases(repos: Repos) -> None:
 	assert repos.tag_upstream() == (a, "")
 
 
-def test_upstream_tip_wins_a_tie(repos: Repos) -> None:
+def test_merged_older_upstream_commit(repos: Repos) -> None:
 	"""
-	Upstream was force-pushed from f to u without a reflog entry, and the
-	branch contains both.  The fork point f and upstream's u are both newest,
-	and u wins.
+	Upstream was force-pushed from f to u, and then advanced to u2, without
+	reflog entries.  The branch was rebased onto u, and then merged f.
 	"""
 	f = repos.up_commit("f", repos.base)
 	repos.set_up_branch("main", f)
@@ -203,7 +211,71 @@ def test_upstream_tip_wins_a_tie(repos: Repos) -> None:
 	u = repos.up_commit("u", repos.base)
 	repos.move_upstream_silently(u)
 	repos.set_head(repos.local_commit("patch", repos.local_commit("merge f", u, f)))
+	repos.move_upstream_silently(repos.up_commit("u2", u))
 	assert repos.tag_upstream() == (u, "")
+
+
+def test_merged_commit_that_upstream_dropped(repos: Repos) -> None:
+	"""
+	Upstream pointed to f, was force-pushed to s without a reflog entry, and
+	then advanced to t.  The branch was rebased onto s, and then merged f.
+	"""
+	f = repos.up_commit("f", repos.base)
+	repos.set_up_branch("main", f)
+	repos.fetch()
+	s = repos.up_commit("s", repos.base)
+	repos.move_upstream_silently(s)
+	repos.set_head(repos.local_commit("merge f", repos.local_commit("patch", s), f))
+	repos.set_up_branch("main", repos.up_commit("t", s))
+	repos.fetch()
+	assert repos.tag_upstream() == (s, "")
+
+
+def test_upstream_commits_with_old_committer_dates(repos: Repos) -> None:
+	"""
+	Upstream moved to b and the branch was rebased onto it; upstream then
+	advanced by 20 commits whose committer dates are older than b's.  A walk
+	that stops by committer date can miss that b is in upstream's history.
+	"""
+	b = repos.up_commit("b", repos.base)
+	repos.move_upstream_silently(b)
+	repos.set_head(repos.local_commit("patch", b))
+	u = b
+	for n in range(20):
+		u = repos.up_commit(f"u{n}", u, committer_date="2001-01-01T00:00:00Z")
+	repos.move_upstream_silently(u)
+	assert repos.tag_upstream() == (b, "")
+
+
+def test_old_value_of_the_oldest_reflog_entry(repos: Repos) -> None:
+	"""
+	Upstream moved to d, a child of b, without a reflog entry, and was then
+	force-pushed to x; its only reflog entry is the move from d to x.  Only
+	that entry's old value, d, has b, which the branch was rebased onto.
+	"""
+	b = repos.up_commit("b", repos.base)
+	d = repos.up_commit("d", b)
+	repos.move_upstream_silently(d)
+	repos.set_head(repos.local_commit("patch", b))
+	repos.set_up_branch("main", repos.up_commit("x", repos.base))
+	repos.fetch()
+	assert repos.tag_upstream() == (b, "")
+
+
+def test_merged_newer_upstream_commit(repos: Repos) -> None:
+	"""
+	The branch was rebased onto b, and then merged c, a newer upstream commit.
+	c is not below the branch's commits on the first-parent chain, but b is.
+	"""
+	b = repos.up_commit("b", repos.base)
+	repos.set_up_branch("main", b)
+	repos.fetch()
+	patch = repos.local_commit("patch", b)
+	c = repos.up_commit("c", b)
+	repos.set_up_branch("main", c)
+	repos.fetch()
+	repos.set_head(repos.local_commit("patch 2", repos.local_commit("merge c", patch, c)))
+	assert repos.tag_upstream() == (b, "")
 
 
 def test_fork_point_without_merge_base(repos: Repos) -> None:
@@ -216,7 +288,11 @@ def test_fork_point_without_merge_base(repos: Repos) -> None:
 	assert repos.tag_upstream() == (a, "")
 
 
-def test_ambiguous_candidates_warn(repos: Repos) -> None:
+def test_local_merge_of_two_upstream_commits(repos: Repos) -> None:
+	"""
+	The branch merged x and y, which upstream later merged too.  Of the two,
+	only x, the local merge's first parent, is below the branch's commits.
+	"""
 	x = repos.up_commit("x", repos.base)
 	y = repos.up_commit("y", repos.base)
 	repos.set_up_branch("x", x)
@@ -225,9 +301,7 @@ def test_ambiguous_candidates_warn(repos: Repos) -> None:
 	repos.set_head(repos.local_commit("patch", repos.local_commit("merge x y", x, y)))
 	repos.set_up_branch("main", repos.up_commit("merge x y upstream", x, y))
 	repos.fetch()
-	commit, stderr = repos.tag_upstream()
-	assert commit in (x, y)
-	assert stderr.startswith("Warning: ")
+	assert repos.tag_upstream() == (x, "")
 
 
 def test_outside_a_repository(tmp_path: Path) -> None:
@@ -238,8 +312,8 @@ def test_outside_a_repository(tmp_path: Path) -> None:
 	assert "Stopped because `git show-ref" in result.stderr
 
 
-def test_no_common_ancestor(repos: Repos) -> None:
+def test_unrelated_histories(repos: Repos) -> None:
 	repos.set_head(repos.local_commit("unrelated root"))
 	result = run_script(repos.clone, "-u", "U")
 	assert result.returncode == 2
-	assert "no common ancestor" in result.stderr
+	assert "doesn't reach the history of @{upstream}" in result.stderr
