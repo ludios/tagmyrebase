@@ -421,6 +421,15 @@ def main() -> None:
 			"--branch-head, or --tag-upstream; see --help", file=sys.stderr)
 		sys.exit(1)
 
+	formats = {"--tag-upstream": args.tag_upstream, "--tag-head": args.tag_head, "--branch-head": args.branch_head}
+	for option, format_string in formats.items():
+		if format_string is None:
+			continue
+		try:
+			format_string.format(YMDN="", YMDHMS="")
+		except (KeyError, IndexError, AttributeError, ValueError):
+			parser.error(f"{option} {format_string!r}: the only placeholders are {{YMDN}} and {{YMDHMS}}")
+
 	rows: list[tuple[str, str, str]] = []
 	failure: subprocess.CalledProcessError | None = None
 	try:
