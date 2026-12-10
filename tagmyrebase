@@ -19,8 +19,8 @@ All three arguments are optional.
 For any of --tag-upstream, --tag-head, and --branch-head, you can use {YMDHMS}
 to insert the current time, or {YMDN} to insert the current date with a
 counter that avoids collision with the names of existing tags and local
-branches.  Note that the {YMDHMS} or {YMDN} will not necessarily correspond
-on the HEAD and upstream commits.
+branches.  A format can't have other braces.  Note that the {YMDHMS} or
+{YMDN} will not necessarily correspond on the HEAD and upstream commits.
 
 An option creates nothing if its commit already has a tag (for --tag-upstream
 and --tag-head) or a local branch (for --branch-head) whose name the option's
@@ -403,8 +403,8 @@ def main() -> None:
 	For any of --tag-upstream, --tag-head, and --branch-head, you can use
 	{YMDHMS} to insert the current time, or {YMDN} to insert the current date
 	with a counter that avoids collision with the names of existing tags and local
-	branches.  Note that the {YMDHMS} or {YMDN} will not necessarily correspond
-	on the HEAD and upstream commits.
+	branches.  A format can't have other braces.  Note that the {YMDHMS} or
+	{YMDN} will not necessarily correspond on the HEAD and upstream commits.
 
 	An option creates nothing if its commit already has a tag (for --tag-upstream
 	and --tag-head) or a local branch (for --branch-head) whose name the option's
@@ -430,14 +430,13 @@ def main() -> None:
 			"--branch-head, or --tag-upstream; see --help", file=sys.stderr)
 		sys.exit(1)
 
+	# get_re_for_format_string and get_expanded_name understand only these two
+	# placeholders, so don't allow other braces, not even doubled ones.
 	formats = {"--tag-upstream": args.tag_upstream, "--tag-head": args.tag_head, "--branch-head": args.branch_head}
 	for option, format_string in formats.items():
-		if format_string is None:
-			continue
-		try:
-			format_string.format(YMDN="", YMDHMS="")
-		except (KeyError, IndexError, AttributeError, ValueError):
-			parser.error(f"{option} {format_string!r}: the only placeholders are {{YMDN}} and {{YMDHMS}}")
+		if format_string is not None and re.search(r"[{}]", re.sub(r"\{(YMDN|YMDHMS)\}", "", format_string)):
+			parser.error(f"{option} {format_string!r}: the only placeholders are {{YMDN}} and {{YMDHMS}}, "
+				"and a format can't have other braces")
 
 	rows: list[tuple[str, str, str]] = []
 	failure: subprocess.CalledProcessError | None = None

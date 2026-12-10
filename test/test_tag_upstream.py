@@ -356,12 +356,15 @@ def test_git_failure_after_a_tag(repos: Repos) -> None:
 	assert git(repos.clone, "rev-parse", "U^{commit}") == repos.base
 
 
-@pytest.mark.parametrize("format_string", ["x-{date}", "x-{0}", "x-{", "x-{YMDN.real}"])
+@pytest.mark.parametrize("format_string",
+	["x-{date}", "x-{0}", "x-{", "x-}", "x-{YMDN.real}", "x-{YMDN[a]}", "x-{YMDN:>5}", "x-{{y}}"])
 def test_bad_format(repos: Repos, format_string: str) -> None:
-	result = run_script(repos.clone, "-t", format_string)
+	"""A bad format for -t stops tagmyrebase before -u creates its tag."""
+	result = run_script(repos.clone, "-u", "U", "-t", format_string)
 	assert result.returncode == 2
 	assert "Traceback" not in result.stderr
 	assert "the only placeholders are {YMDN} and {YMDHMS}" in result.stderr
+	assert git(repos.clone, "tag", "--list", "U") == ""
 
 
 def test_unrelated_histories(repos: Repos) -> None:
