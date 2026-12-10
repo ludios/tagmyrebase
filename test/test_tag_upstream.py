@@ -216,6 +216,15 @@ def test_ambiguous_candidates_warn(repos: Repos) -> None:
 	assert stderr.startswith("Warning: ")
 
 
+def test_outside_a_repository(tmp_path: Path) -> None:
+	env = {**ENV, "GIT_CEILING_DIRECTORIES": str(tmp_path.parent)}
+	result = subprocess.run([str(SCRIPT), "-u", "U"], cwd=tmp_path, env=env,
+		stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8")
+	assert result.returncode == 2
+	assert "Traceback" not in result.stderr
+	assert "Stopped because `git show-ref" in result.stderr
+
+
 def test_no_common_ancestor(repos: Repos) -> None:
 	repos.set_head(repos.local_commit("unrelated root"))
 	result = subprocess.run([str(SCRIPT), "-u", "U"], cwd=repos.clone, env=ENV,
