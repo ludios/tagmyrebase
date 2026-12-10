@@ -10,6 +10,7 @@ Run from the repository's top directory with:
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,8 +18,10 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "tagmyrebase"
 
+# Inherited GIT_* variables could make git use another repository (GIT_DIR,
+# which git hooks set) or change its behavior (GIT_CONFIG_COUNT, ...).
 ENV = {
-	**os.environ,
+	**{name: value for name, value in os.environ.items() if not name.startswith("GIT_")},
 	"GIT_CONFIG_GLOBAL":   "/dev/null",
 	"GIT_CONFIG_NOSYSTEM": "1",
 	"GIT_AUTHOR_NAME":     "Test",
@@ -35,6 +38,16 @@ def git(cwd: Path, *args: str) -> str:
 	"""
 	return subprocess.run(["git", *args], cwd=cwd, env=ENV, stdin=subprocess.DEVNULL,
 		stdout=subprocess.PIPE, encoding="utf-8", check=True).stdout.strip()
+
+
+def run_script(cwd: Path, *args: str, env: dict[str, str] = ENV) -> subprocess.CompletedProcess[str]:
+	"""
+	Run tagmyrebase with the arguments args in the directory cwd, with the
+	Python that runs the tests, and return the finished process, with its
+	stdout and stderr.
+	"""
+	return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=cwd, env=env,
+		stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8")
 
 
 class Repos:
@@ -84,18 +97,19 @@ class Repos:
 
 	def move_upstream_silently(self, commit: str) -> None:
 		"""
-		Point the clone's origin/main at commit without writing to its reflog,
-		as syncthing does when it brings the ref from another machine.
+		Point the clone's origin/main at commit, and then delete the reflog entry
+		for that move, as if syncthing had brought the ref from another machine.
 		"""
-		(self.clone / ".git/refs/remotes/origin/main").write_text(commit + "\n")
+		git(self.clone, "update-ref", "refs/remotes/origin/main", commit)
+		git(self.clone, "reflog", "delete", "refs/remotes/origin/main@{0}")
 
 	def tag_upstream(self) -> tuple[str, str]:
 		"""
 		Run `tagmyrebase -u U` in the clone.  Return the commit that the tag U
 		points to, and what tagmyrebase printed to stderr.
 		"""
-		result = subprocess.run([str(SCRIPT), "-u", "U"], cwd=self.clone, env=ENV,
-			stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", check=True)
+		result = run_script(self.clone, "-u", "U")
+		result.check_returncode()
 		return git(self.clone, "rev-parse", "U^{commit}"), result.stderr
 
 
@@ -218,8 +232,7 @@ def test_ambiguous_candidates_warn(repos: Repos) -> None:
 
 def test_outside_a_repository(tmp_path: Path) -> None:
 	env = {**ENV, "GIT_CEILING_DIRECTORIES": str(tmp_path.parent)}
-	result = subprocess.run([str(SCRIPT), "-u", "U"], cwd=tmp_path, env=env,
-		stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8")
+	result = run_script(tmp_path, "-u", "U", env=env)
 	assert result.returncode == 2
 	assert "Traceback" not in result.stderr
 	assert "Stopped because `git show-ref" in result.stderr
@@ -227,7 +240,6 @@ def test_outside_a_repository(tmp_path: Path) -> None:
 
 def test_no_common_ancestor(repos: Repos) -> None:
 	repos.set_head(repos.local_commit("unrelated root"))
-	result = subprocess.run([str(SCRIPT), "-u", "U"], cwd=repos.clone, env=ENV,
-		stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8")
+	result = run_script(repos.clone, "-u", "U")
 	assert result.returncode == 2
 	assert "no common ancestor" in result.stderr
