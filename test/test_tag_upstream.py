@@ -367,6 +367,17 @@ def test_bad_format(repos: Repos, format_string: str) -> None:
 	assert git(repos.clone, "tag", "--list", "U") == ""
 
 
+def test_upstream_only_through_a_later_parent(repos: Repos) -> None:
+	"""
+	The branch started from an unrelated root and merged upstream, so its
+	first-parent chain never reaches upstream's history.
+	"""
+	repos.set_head(repos.local_commit("merge upstream", repos.local_commit("unrelated root"), repos.base))
+	result = run_script(repos.clone, "-u", "U")
+	assert result.returncode == 2
+	assert "later parent of a merge" in result.stderr
+
+
 def test_unrelated_histories(repos: Repos) -> None:
 	repos.set_head(repos.local_commit("unrelated root"))
 	result = run_script(repos.clone, "-u", "U")
